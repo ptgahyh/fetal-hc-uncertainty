@@ -1,0 +1,10 @@
+data/
+work/
+logs/
+hc18/
+*.npz
+*.pt
+*.pth
+__pycache__/
+*.pyc
+results*.json
