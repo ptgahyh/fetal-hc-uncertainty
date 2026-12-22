@@ -83,28 +83,40 @@ def summarise(name, P):
     return m, peak
 
 
-def load_model():
+def load_models():
     try:
         import torch
         from hc_cv import UNet
-        f = W / "cv" / "model_fold0.pt"
-        if not f.exists():
-            return None, None
-        m = UNet("", pretrained=False)
-        m.load_state_dict(torch.load(f, map_location="cpu"))
-        m.eval()
-        return m, torch
+        dev = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+        cv_dir = W / "cv_base2" if (W / "cv_base2" / "model_fold0.pt").exists() else W / "cv"
+        ms = []
+        for k in range(5):
+            f = cv_dir / f"model_fold{k}.pt"
+            if f.exists():
+                m = UNet("", pretrained=False).to(dev)
+                m.load_state_dict(torch.load(f, map_location=dev))
+                m.eval()
+                ms.append(m)
+        return ms, torch, dev
     except Exception as e:                                     # noqa: BLE001
-        log(f"(không nạp được mô hình để vẽ ví dụ: {e})")
-        return None, None
+        log(f"(không nạp được mô hình: {e})")
+        return [], None, None
 
 
-def predict_mask(model, torch, img):
-    x = torch.from_numpy(((img.astype(np.float32) / 255.0 - 0.45) / 0.25)[None, None])
-    with torch.no_grad():
-        p = torch.sigmoid(model(x)).numpy()[0, 0]
-        pf = torch.sigmoid(model(torch.flip(x, dims=[3]))).numpy()[0, 0][:, ::-1]
-    return (p + pf) / 2 > 0.5
+def predict_masks_batch(models, torch, dev, imgs, batch=16):
+    out0, out_ens = [], []
+    with torch.no_grad(), torch.autocast(dev.type, enabled=dev.type == "cuda"):
+        for s in range(0, len(imgs), batch):
+            x = torch.from_numpy(((imgs[s:s + batch].astype(np.float32) / 255.0 - 0.45) / 0.25)[:, None]).to(dev)
+            xf = torch.flip(x, dims=[3])
+            ps = []
+            for m in models:
+                p = torch.sigmoid(m(x).float())
+                pf = torch.flip(torch.sigmoid(m(xf).float()), dims=[3])
+                ps.append(((p + pf) / 2)[:, 0].cpu().numpy())
+            out0.append(ps[0] > 0.5)
+            out_ens.append(np.mean(ps, axis=0) > 0.5)
+    return np.concatenate(out0, 0), np.concatenate(out_ens, 0)
 
 
 def main():
@@ -177,11 +189,29 @@ def main():
         w.writerow(["dataset", "file", "mm_per_px", "peak_mm"])
         w.writerows(rows)
 
-    # ---- ảnh ví dụ
+    # ---- vị trí xương so với elip DỰ ĐOÁN trên Barcelona + ảnh ví dụ
     import matplotlib
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
-    model, torch = load_model()
+    models, torch, dev = load_models()
+    if models:
+        m0_all, me_all = predict_masks_batch(models, torch, dev, eimg)
+        pred_rows = []
+        for i, r in enumerate(erecs):
+            epx = float(r["pixel_mm"]) / float(r["scale"])
+            bx = box(r)
+            el0, ele = ellipse_of(m0_all[i]), ellipse_of(me_all[i])
+            pr0 = profile(eimg[i], el0, epx, bx) if el0 is not None else None
+            pre = profile(eimg[i], ele, epx, bx) if ele is not None else None
+            pk0 = float(D_MM[np.argmax(pr0)]) if pr0 is not None else float("nan")
+            pke = float(D_MM[np.argmax(pre)]) if pre is not None else float("nan")
+            pred_rows.append(("Barcelona-" + r["plane"], r["file"], f"{epx:.6f}", f"{pk0:.2f}", f"{pke:.2f}"))
+        with open(OUT / "pred_peak_per_image.csv", "w", newline="", encoding="utf-8") as f:
+            w = csv.writer(f)
+            w.writerow(["dataset", "file", "mm_per_px", "pred_fold0_peak_mm", "pred_ens_peak_mm"])
+            w.writerows(pred_rows)
+        ve = np.array([float(x[4]) for x in pred_rows if not math.isnan(float(x[4]))])
+        log(f"\nĐỉnh xương so với elip DỰ ĐOÁN (5-model mean) trên Barcelona: trung bình {ve.mean():+.2f} mm (n={len(ve)})")
     rng = np.random.default_rng(1)
     picks = [("HC18", i) for i in rng.choice(len(meta), 6, replace=False)] + \
             [("Barcelona", i) for i in rng.choice(len(erecs), 6, replace=False)]
@@ -193,8 +223,9 @@ def main():
         el = ellipse_of(gt)
         if el is not None:
             cv2.ellipse(rgb, el, (0, 220, 0), 1)
-        if model is not None:
-            pe = ellipse_of(predict_mask(model, torch, im))
+        if models:
+            pm = predict_masks_batch(models[:1], torch, dev, im[None])[0][0]
+            pe = ellipse_of(pm)
             if pe is not None:
                 cv2.ellipse(rgb, pe, (255, 40, 40), 1)
         ys, xs = np.nonzero(gt)

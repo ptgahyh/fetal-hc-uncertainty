@@ -17,8 +17,10 @@ from analysis import B, EDGES, NAMES, load_hc18, load_ext
 R = json.load(open(sys.argv[1] if len(sys.argv) > 1 else "results.json"))
 OUT = Path(os.environ.get("FIG_OUT", "."))
 INK, INK2, GRID = "#191919", "#5a5a5a", "#e6e6e6"
-# categorical palette (fixed order, colour-blind checked)
+# categorical palette (fixed order, color-blind checked)
 C = ["#2a6fdb", "#e8772e", "#14a37f", "#c2408c", "#7a5af5", "#8a6d00"]
+# luminance-separated 3-series palette for Fig. 4 (grayscale luminances ~27%, ~70%, ~42%)
+C_TR = ("#1d4e89", "#f4a259", "#1b8a6b")
 plt.rcParams.update({"font.family": "DejaVu Sans", "font.size": 8, "axes.titlesize": 8, "axes.labelsize": 8,
                      "xtick.labelsize": 7.5, "ytick.labelsize": 7.5, "legend.fontsize": 7.5, "axes.edgecolor": "#9a9a9a",
                      "axes.labelcolor": INK, "xtick.color": INK2, "ytick.color": INK2, "axes.spines.top": False,
@@ -57,24 +59,68 @@ def ell_pts(el, th):
     return p, n / np.linalg.norm(n, axis=1, keepdims=True)
 
 
+def _predict_example_masks(im_h, fold_h, im_b):
+    """Predict out-of-fold mask on HC18 example and 5-model averaged mask on Barcelona example."""
+    try:
+        import torch
+        src_candidates = [Path(__file__).resolve().parents[1] / "src", B.parent / "src"]
+        for sc in src_candidates:
+            if (sc / "hc_cv.py").exists():
+                sys.path.insert(0, str(sc))
+                break
+        from hc_cv import UNet
+        suf = os.environ.get("SUF", "")
+        cv_candidates = [B / f"cv{suf}", B / "cv_base2", B / "cv"]
+        cv_dir = next((d for d in cv_candidates if (d / "model_fold0.pt").exists()), None)
+        if cv_dir is None:
+            return None, None
+        dev = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+
+        def run_one(m, im):
+            x = torch.from_numpy(((im.astype(np.float32) / 255.0 - 0.45) / 0.25)[None, None]).to(dev)
+            xf = torch.flip(x, dims=[3])
+            with torch.no_grad():
+                p = torch.sigmoid(m(x).float())
+                pf = torch.flip(torch.sigmoid(m(xf).float()), dims=[3])
+            return ((p + pf) / 2)[0, 0].cpu().numpy()
+
+        probs_b = []
+        prob_h = None
+        for k in range(5):
+            m = UNet("", pretrained=False).to(dev)
+            m.load_state_dict(torch.load(cv_dir / f"model_fold{k}.pt", map_location=dev))
+            m.eval()
+            if k == fold_h:
+                prob_h = run_one(m, im_h)
+            probs_b.append(run_one(m, im_b))
+        return (prob_h > 0.5 if prob_h is not None else None), (np.mean(probs_b, axis=0) > 0.5)
+    except Exception as e:
+        print(f"[fig_examples] skipped predicted ellipse overlay: {e}")
+        return None, None
+
+
 def fig_examples():
-    C1 = np.load(B / "data" / "hc18_cache.npz"); E = np.load(B / "ext" / "ext_cache.npz", allow_pickle=True)
+    ext_npz = B / "ext_base2" / "ext_cache.npz" if (B / "ext_base2" / "ext_cache.npz").exists() else B / "ext" / "ext_cache.npz"
+    C1 = np.load(B / "data" / "hc18_cache.npz"); E = np.load(ext_npz, allow_pickle=True)
     hm = {r["file"]: r for r in csv.DictReader(open(B / "data" / "hc18_meta.csv", encoding="utf-8"))}
-    pk = {r["file"]: float(r["peak_mm"]) for r in csv.DictReader(open(B / "lech" / "peak_per_image.csv", encoding="utf-8"))}
     H, Wd = C1["img"].shape[1:]
-    hf, bf = os.environ.get("EX_H", "296_HC.png"), os.environ.get("EX_B", "Patient00758_Plane3_2_of_3.png")   # chosen so the top-of-skull peak matches each dataset's mean
+    hf, bf = os.environ.get("EX_H", "296_HC.png"), os.environ.get("EX_B", "Patient00758_Plane3_2_of_3.png")
     hi = list(C1["files"]).index(hf); recs = list(E["recs"]); bi = [r["file"] for r in recs].index(bf)
-    cases = [("HC18", C1["img"][hi], C1["mask"][hi] > 0, float(hm[hf]["pixel_mm"]) / float(hm[hf]["scale"])),
+    pm_h, pm_b = _predict_example_masks(C1["img"][hi], int(hm[hf]["fold"]), E["img"][bi])
+    cases = [("HC18", C1["img"][hi], C1["mask"][hi] > 0, pm_h, float(hm[hf]["pixel_mm"]) / float(hm[hf]["scale"])),
              ("Barcelona (trans-thalamic)", E["img"][bi], np.unpackbits(E["gm"][bi])[:H * Wd].reshape(H, Wd).astype(bool),
-              recs[bi]["pixel_mm"] / recs[bi]["scale"])]
+              pm_b, recs[bi]["pixel_mm"] / recs[bi]["scale"])]
     fig, axs = plt.subplots(2, 2, figsize=(7.0, 5.6), gridspec_kw=dict(width_ratios=[1.35, 1]))
     th = np.linspace(0, 2 * np.pi, 720)
-    for r, (name, im, m, epx) in enumerate(cases):
+    for r, (name, im, m, pm, epx) in enumerate(cases):
         el = ellipse_of(m); p, n = ell_pts(el, th)
+        p_pred = ell_pts(ellipse_of(pm), th)[0] if pm is not None else None
         ys, xs = np.nonzero(m); pad = 18
         y0, y1, x0, x1 = max(ys.min() - pad, 0), min(ys.max() + pad, H), max(xs.min() - pad, 0), min(xs.max() + pad, Wd)
         a = axs[r, 0]; a.imshow(im[y0:y1, x0:x1], cmap="gray", extent=(x0, x1, y1, y0), interpolation="lanczos")
-        a.plot(p[:, 0], p[:, 1], color="#2bd96b", lw=0.8)
+        a.plot(p[:, 0], p[:, 1], color="#2bd96b", lw=0.85)
+        if p_pred is not None:
+            a.plot(p_pred[:, 0], p_pred[:, 1], color="#ff7828", lw=0.85, ls="--")
         j = np.argmin(p[:, 1]); cx, cy = p[j]                            # top of the skull
         half = 7.0 / epx                                                   # zoom window: 14 mm wide
         a.add_patch(plt.Rectangle((cx - half, cy - half * 0.65), 2 * half, 1.3 * half, fill=False, ec="#ffd23f", lw=0.9))
@@ -86,7 +132,10 @@ def fig_examples():
         P = 200; imp = np.pad(im, P)                                      # pad so the window never leaves the image
         z.imshow(imp[zy0 + P:zy1 + P, zx0 + P:zx1 + P], cmap="gray", extent=(X(zx0), X(zx1), Y(zy1), Y(zy0)), interpolation="bicubic", vmin=0, vmax=255)
         sel = (np.abs(p[:, 0] - cx) < half * 1.1) & (np.abs(p[:, 1] - cy) < half)
-        z.plot(X(p[sel, 0]), Y(p[sel, 1]), color="#2bd96b", lw=1.2, label="reference ellipse")
+        z.plot(X(p[sel, 0]), Y(p[sel, 1]), color="#2bd96b", lw=1.25, label="reference ellipse")
+        if p_pred is not None:
+            sel_p = (np.abs(p_pred[:, 0] - cx) < half * 1.1) & (np.abs(p_pred[:, 1] - cy) < half)
+            z.plot(X(p_pred[sel_p, 0]), Y(p_pred[sel_p, 1]), color="#ff7828", lw=1.25, ls="--", label="predicted ellipse")
         # brightest point of the profile averaged over the rays inside the enlarged window (same sampling as Section 2.4)
         from scipy.ndimage import map_coordinates
         dgrid = np.arange(-4, 4.001, 0.25); rays = np.where(sel)[0]
@@ -94,8 +143,8 @@ def fig_examples():
                         for k in rays], 0)
         peak = float(dgrid[np.argmax(prof)])
         nn = n[j]; dd = np.array([-4, 4])
-        z.plot(dd * nn[0], -dd * nn[1], color="#ffd23f", lw=0.9, ls="--", label="intensity profile along the normal")
-        z.plot([peak * nn[0]], [-peak * nn[1]], "o", ms=4, mfc="#ff4d4d", mec="white", mew=0.6, label="brightest point of the skull")
+        z.plot(dd * nn[0], -dd * nn[1], color="#ffd23f", lw=1.05, ls=":", label="normal profile")
+        z.plot([peak * nn[0]], [-peak * nn[1]], "o", ms=4, mfc="#ff3b3b", mec="white", mew=0.6, label="brightest skull point")
         z.annotate(f"{sgn(peak)} mm", (peak * nn[0], -peak * nn[1]), xytext=(6, -2), textcoords="offset points", fontsize=7,
                    color="white", fontweight="bold")
         z.set_xlim(X(zx0), X(zx1)); z.set_ylim(Y(zy1), Y(zy0))
@@ -103,7 +152,7 @@ def fig_examples():
         z.set_title(f"({'bd'[r]})  skull at the top of the head, enlarged", loc="left", color=INK, fontsize=8.5)
     hs, ls = axs[1, 1].get_legend_handles_labels()
     fig.tight_layout(w_pad=1.2, h_pad=2.2, rect=(0, 0.05, 1, 1))
-    fig.legend(hs, ls, loc="lower center", ncol=3, frameon=False, fontsize=7.5, bbox_to_anchor=(0.5, 0.0))
+    fig.legend(hs, ls, loc="lower center", ncol=len(ls), frameon=False, fontsize=7.3, bbox_to_anchor=(0.5, 0.0))
     save(fig, "fig1_examples")
 
 
@@ -111,7 +160,7 @@ def fig_examples():
 def fig_relerror():
     H = load_hc18(); Es = [load_ext(k) for k in range(5)]; y = Es[0]["y"]; ens = np.mean([e["yh"] for e in Es], 0)
     fig, ax = plt.subplots(figsize=(7.0, 3.0))
-    for yy, ee, col, lab in ((H["y"], H["yh"], C[0], "HC18 (out-of-fold)"), (y, ens, C[1], "Barcelona (mean of five models)")):
+    for yy, ee, col, lab in ((H["y"], H["yh"], C[0], "HC18 (out-of-fold)"), (y, ens, C[1], "Barcelona (5-model average)")):
         rel = (ee - yy) / yy * 100; ok = np.isfinite(rel) & (yy < 370)
         ax.scatter(yy[ok], rel[ok], s=3, alpha=0.35, color=col, lw=0, rasterized=True)
         bins = np.arange(60, 380, 25); mid = (bins[:-1] + bins[1:]) / 2
@@ -139,19 +188,20 @@ def fig_hc18():
 
 # ----------------------------------------------------------------------------- Fig 4: within-site, transfer, local recalibration
 def fig_transfer():
-    fig, ax = plt.subplots(figsize=(7.0, 3.2)); x = np.arange(len(CONF)); bw = 0.26
+    fig, ax = plt.subplots(figsize=(7.0, 3.3)); x = np.arange(len(CONF)); bw = 0.26
     sets = (("hc18", "HC18 (within site)", "p5", "p95"), ("transfer", "Barcelona, HC18 calibration", "min", "max"),
             ("local100", "Barcelona, recalibrated on 100 local patients", "p5", "p95"))
     for j, (key, lab, a, b) in enumerate(sets):
         D = R[key]; v = np.array([D[m]["cov"]["mean"] for m in CONF]); w = np.array([D[m]["worst"]["mean"] for m in CONF])
         lo = v - np.array([D[m]["cov"][a] for m in CONF]); hi = np.array([D[m]["cov"][b] for m in CONF]) - v
-        ax.bar(x + (j - 1) * bw, v, bw * 0.9, color=C[j], label=lab, yerr=[lo, hi], ecolor=INK2, capsize=1.5, error_kw=dict(lw=0.6))
+        ax.bar(x + (j - 1) * bw, v, bw * 0.88, color=C_TR[j], edgecolor=INK, linewidth=0.35, label=lab,
+               yerr=[lo, hi], ecolor=INK2, capsize=1.5, error_kw=dict(lw=0.6))
         ax.scatter(x + (j - 1) * bw, w, marker="_", s=60, color=INK, zorder=3, linewidths=1.4, label="mean worst subgroup" if j == 0 else None)
-        for xi, vi in zip(x + (j - 1) * bw, v):
-            ax.text(xi, 0.03, f"{vi:.0%}", ha="center", va="bottom", fontsize=6.5, color="white", rotation=90)
+        for xi, vi, hii in zip(x + (j - 1) * bw, v, hi):
+            ax.text(xi, vi + hii + 0.015, f"{vi:.0%}", ha="center", va="bottom", fontsize=6.0, color=INK)
     ax.axhline(0.9, color=INK, lw=0.8, ls="--")
     ax.set_xticks(x, [NAMES[m].replace(" + ", " +\n").replace(" × ", " ×\n").replace(" by ", "\nby ").replace("Signed ", "Signed\n") for m in CONF])
-    ax.set_ylim(0, 1.02); ax.set_ylabel("Coverage"); ax.yaxis.set_major_formatter(PercentFormatter(1.0, decimals=0))
+    ax.set_ylim(0, 1.09); ax.set_ylabel("Coverage"); ax.yaxis.set_major_formatter(PercentFormatter(1.0, decimals=0))
     ax.grid(axis="y", color=GRID, lw=0.5); ax.set_axisbelow(True)
     ax.legend(frameon=False, ncol=2, loc="upper center", bbox_to_anchor=(0.5, -0.2))
     fig.tight_layout(); save(fig, "fig4_coverage_transfer")
@@ -199,7 +249,7 @@ def fig_npatients():
     for i, v in enumerate(r):
         s = "0%" if v == 0 else (f"{v:.1%}" if v < 0.1 else f"{v:.0%}")
         a2.text(i, v + 0.003, s, ha="center", fontsize=5.8, color=INK2, rotation=90 if v < 0.1 else 0, va="bottom")
-    a2.set_ylim(0, max(r) * 1.25); a2.grid(axis="y", color=GRID, lw=0.5); a2.set_axisbelow(True); panel(a2, "(b)", x=-0.16)
+    a2.set_ylim(0, max(r) * 1.25); a2.set_yticks(np.arange(0, max(r) * 1.25, 0.04)); a2.grid(axis="y", color=GRID, lw=0.5); a2.set_axisbelow(True); panel(a2, "(b)", x=-0.16)
     fig.tight_layout(w_pad=2); save(fig, "fig6_npatients")
 
 
