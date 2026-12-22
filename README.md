@@ -3,6 +3,8 @@
 Code for training, conformal interval construction, external evaluation, skull-profile offset analysis, and figure generation for the study:
 
 > **Calibrated interval estimates for automated fetal head circumference in ultrasound: subgroup coverage and cross-site transfer**
+>
+> Tran Kim Phuong, Hoang Minh Phuc, Nguyen Thanh Tam
 
 ## Datasets
 
