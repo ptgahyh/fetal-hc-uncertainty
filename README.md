@@ -75,3 +75,7 @@ Run the scripts in order from the repository root:
 - `skull_offset/`: skull-peak position per image, mean intensity profiles, and the sensitivity analysis of Section 3.4.
 
 Images and trained weights are not included. The images are on Zenodo (links above); the weights are reproduced by step 1.
+
+## License
+
+The code is released under the MIT License (see `LICENSE`). HC18 and the Barcelona annotations are distributed by their authors under CC BY 4.0; please cite the original datasets when using them.
