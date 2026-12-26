@@ -52,6 +52,10 @@ Run the scripts in order from the repository root:
    python confidence_intervals.py results.json
    python figures.py results.json
    python peak_sensitivity.py ../results/skull_offset results.json
+   python one_image_per_patient.py hc18 ../results
+   python one_image_per_patient.py local ../results
+   python one_image_per_patient.py curve ../results
+   python one_image_per_patient.py peak ../results
    ```
    *(If `work/` contains multiple augmentation runs such as `cv_base2` or `cv_strong`, set `SUF=_base2` or `SUF=_strong` when running `analysis.py` and `figures.py`.)*
 
@@ -65,6 +69,7 @@ Run the scripts in order from the repository root:
 - `phan_tich_bai_bao/analysis.py`: All interval evaluations, subgroup coverages, transfer and recalibration curves, shift-detection AUCs, and skull-offset intervals from saved predictions.
 - `phan_tich_bai_bao/confidence_intervals.py`: 95% confidence intervals for accuracy and coverage (bootstrap over examinations or patients).
 - `phan_tich_bai_bao/peak_sensitivity.py`: Sensitivity of the skull-peak offset to how the peak is summarized.
+- `phan_tich_bai_bao/one_image_per_patient.py`: Calibration with one random image per patient or examination, and patient-level confidence intervals for the skull-peak offset (Table 4).
 - `phan_tich_bai_bao/figures.py`: Figures 1–6 (`600 dpi` PNG and vector PDF). `figures_tap_chi.py` is the version used for journal submission, where series also differ by line style or marker.
 
 ## Saved Results
@@ -74,6 +79,8 @@ Run the scripts in order from the repository root:
 - `paper_standard.json`: main model (Tables 2–4; column "Standard" of Table 5).
 - `paper_heavy_augmentation.json`, `paper_static_augmentation.json`: the other two columns of Table 5.
 - `confidence_intervals.json`: 95% confidence intervals for accuracy and coverage.
+- `one_image_hc18.json`, `one_image_local.json`, `one_image_curve.json`: calibration with one image per examination or patient (Sections 3.2 and 3.5).
+- `one_image_peak.json`: patient-level confidence intervals of Table 4 (the intervals in `paper_standard.json` resample images).
 - `skull_offset/`: skull-peak position per image, mean intensity profiles, and the sensitivity analysis of Section 3.4.
 
 Images and trained weights are not included. The images are on Zenodo (links above); the weights are reproduced by step 1.
