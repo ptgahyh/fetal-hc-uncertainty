@@ -1,15 +1,15 @@
 #!/usr/bin/env python3
 """
-Khoảng tin cậy 90% cho chu vi vòng đầu (HC), từ dự đoán ngoài fold (preds_cv.npz).
+90% prediction intervals for head circumference (HC) from out-of-fold predictions (preds_cv.npz).
 
-Phương pháp (α = 0.1):
-  naive-mc     : phân vị 5–95% của 40 mẫu MC Dropout (cách của Budd et al. 2019)
-  conf-abs     : conformal, độ rộng cố định (mm)
-  conf-rel     : conformal theo phần trăm của HC dự đoán
-  conf-norm    : conformal chia cho σ của mẫu MC
-  mondrian-size: conf-rel, hiệu chỉnh riêng theo nhóm cỡ đầu dự đoán (<150, 150–250, ≥250 mm)
-  quality-aware: conf-rel, hiệu chỉnh riêng cho ảnh "khó" (đường viền lệch elip nhiều hoặc elip tràn ra ngoài ảnh)
-Đánh giá: độ phủ chung và theo nhóm, độ rộng, 500 lần chia lại calib/test theo lần khám; cờ cảnh báo (AUROC).
+Designs (alpha = 0.1):
+  naive-mc     : 5th to 95th percentile of the 40 MC dropout samples (as in Budd et al. 2019)
+  conf-abs     : conformal, fixed width (mm)
+  conf-rel     : conformal, relative to the predicted HC
+  conf-norm    : conformal, divided by the SD of the MC samples
+  mondrian-size: conf-rel, calibrated separately per bin of predicted head size (<150, 150–250, ≥250 mm)
+  quality-aware: conf-rel, calibrated separately for "hard" images (contour far from the ellipse, or ellipse outside the image)
+Reported: overall and subgroup coverage, width, 500 calibration/test splits grouped by examination; error flags (AUROC).
 
     python src/hc_uq.py --pred work/cv/preds_cv.npz --meta work/data/hc18_meta.csv --out work/uq
 """
@@ -23,8 +23,8 @@ import numpy as np
 ALPHA = 0.10
 EDGES = (150.0, 250.0)
 N_CAL = 200
-RESID_Q = 0.75          # ngưỡng "ảnh khó" = phân vị 75 của fit_resid trên tập calib (đặt trước)
-EDGE_MAX = 0.02         # elip tràn ra ngoài ảnh > 2% chu vi -> ảnh khó
+RESID_Q = 0.75          # "hard" image: fit_resid above the 75th percentile of the calibration set (set in advance)
+EDGE_MAX = 0.02         # more than 2% of the ellipse outside the image -> hard
 METHODS = ["naive-mc", "conf-abs", "conf-rel", "conf-norm", "mondrian-size", "quality-aware", "size-norm", "size-quality"]
 
 
@@ -121,7 +121,7 @@ def main(argv=None):
     rec = {m: [] for m in METHODS}
     for _ in range(a.resplits):
         cal, tst = group_resplit(groups, pool, N_CAL, rng)
-        size_t = np.digitize(y[tst], EDGES)          # nhóm theo cỡ đầu THẬT, để kiểm tra công bằng
+        size_t = np.digitize(y[tst], EDGES)          # bins of the REFERENCE head size, for a fair check
         hard_t = hard_fn(tst, cal)
         for m in METHODS:
             lo, hi = intervals(m, yh, sig, smp, hard_fn, cal, tst, y)
@@ -161,21 +161,21 @@ def main(argv=None):
                         "hard_rule": f"fit_resid > calib q{RESID_Q} or edge_frac > {EDGE_MAX}"}}
     (a.out / "hc_uq.json").write_text(json.dumps(res, indent=1), encoding="utf-8")
 
-    L = [f"Độ chính xác (ngoài fold): {acc['n']} ảnh, không khớp elip {n_fail}; MAE {acc['mae_mm']:.2f} mm, "
-         f"lệch {acc['bias_mm']:+.2f} mm, ≤2 mm {acc['within_2mm']:.0%}, ≤3 mm {acc['within_3mm']:.0%}",
-         f"MAE theo cỡ đầu (<150 / 150–250 / ≥250 mm): " + " / ".join(f"{v:.2f}" for v in acc["mae_by_size_mm"]) +
+    L = [f"Accuracy (out of fold): {acc['n']} images, no ellipse {n_fail}; MAE {acc['mae_mm']:.2f} mm, "
+         f"bias {acc['bias_mm']:+.2f} mm, ≤2 mm {acc['within_2mm']:.0%}, ≤3 mm {acc['within_3mm']:.0%}",
+         f"MAE by head size (<150 / 150–250 / ≥250 mm): " + " / ".join(f"{v:.2f}" for v in acc["mae_by_size_mm"]) +
          f" mm (n = {acc['n_by_size']})", "",
-         f"Khoảng 90% (trung bình {a.resplits} lần chia lại, calib {N_CAL} ảnh):",
-         f"{'phương pháp':15s} {'phủ':>5s} {'rộng mm':>8s} {'phủ <150':>9s} {'150–250':>8s} {'≥250':>6s} "
-         f"{'dễ':>6s} {'khó':>6s} {'nhóm kém nhất':>13s} {'rộng khó':>9s}"]
+         f"90% intervals (mean of {a.resplits} splits, {N_CAL} calibration images):",
+         f"{'design':15s} {'cov':>5s} {'width mm':>8s} {'cov <150':>9s} {'150–250':>8s} {'≥250':>6s} "
+         f"{'easy':>6s} {'hard':>6s} {'worst group':>13s} {'w. hard':>9s}"]
     for m in METHODS:
         s = summ[m]
         L.append(f"{m:15s} {s['cov']['mean']:5.3f} {s['width']['mean']:8.1f} {s['cov_size0']['mean']:9.3f} "
                  f"{s['cov_size1']['mean']:8.3f} {s['cov_size2']['mean']:6.3f} {s['cov_easy']['mean']:6.3f} "
                  f"{s['cov_hard']['mean']:6.3f} {s['worst_group']['mean']:13.3f} {s['width_hard']['mean']:9.1f}")
-    L += ["", "AUROC bắt ca sai lớn: " + " | ".join(f"{k} {v:.2f}" for k, v in flags.items()),
-          "MAE khi giữ 100/80/60% ca có σ nhỏ nhất: " + " / ".join(f"{v:.2f}" for v in keep.values()) + " mm",
-          f"Trung bình mẫu MC lệch so với ước lượng điểm: {acc['mean_sample_minus_point_mm']:+.2f} mm"]
+    L += ["", "AUROC for large errors: " + " | ".join(f"{k} {v:.2f}" for k, v in flags.items()),
+          "MAE of the 100/80/60% of images with the smallest MC SD: " + " / ".join(f"{v:.2f}" for v in keep.values()) + " mm",
+          f"Mean of the MC samples minus point estimate: {acc['mean_sample_minus_point_mm']:+.2f} mm"]
     txt = "\n".join(L)
     (a.out / "hc_uq.txt").write_text(txt, encoding="utf-8")
     print(txt)

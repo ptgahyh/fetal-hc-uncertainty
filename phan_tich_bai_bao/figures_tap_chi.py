@@ -1,6 +1,6 @@
 """Publication figures (English), 600 dpi PNG + vector PDF.
 
-Usage:  python figures.py results.json      (results.json from analysis.py; HC18_WORK as for analysis.py)
+Usage:  python figures_tap_chi.py results.json      (results.json from analysis.py; HC18_WORK as for analysis.py)
 Figures are numbered in the order they are cited in the manuscript.
 """
 import csv, json, math, os, sys

@@ -335,7 +335,7 @@ if __name__ == "__main__":
     off["clean"] = off_clean
 
     pred_csv_candidates = [B / "lech" / "pred_peak_per_image.csv",
-                           _here.parents[2] / "03_ket_qua" / "vi_tri_nhan" / "pred_peak_per_image.csv"]
+                           _here.parents[1] / "results" / "skull_offset" / "pred_peak_per_image.csv"]
     pred_csv = next((p for p in pred_csv_candidates if p.exists()), None)
     if pred_csv is not None:
         ppk = list(csv.DictReader(open(pred_csv, encoding="utf-8")))

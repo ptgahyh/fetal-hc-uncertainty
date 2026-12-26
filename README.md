@@ -37,11 +37,11 @@ Run the scripts in order from the repository root:
    ```bash
    python run_ext.py
    ```
-3. **(Optional) Train the heavy-augmentation ablation variant (`work/cv_strong`, `work/ext_strong`):**
+3. **(Optional) Train the heavy-augmentation variant of Table 5 (`work/cv_strong`, `work/ext_strong`; about 2 hours on the GPU):**
    ```bash
    python run_strong.py
    ```
-4. **Measure skull echo intensity profiles relative to reference and predicted ellipses (`work/lech/`):**
+4. **Measure skull echo intensity profiles relative to reference and predicted ellipses (`work/lech/`; steps 1 and 2 must be finished):**
    ```bash
    python kiem_tra_lech.py
    ```
@@ -57,7 +57,9 @@ Run the scripts in order from the repository root:
    python one_image_per_patient.py curve ../results
    python one_image_per_patient.py peak ../results
    ```
-   *(If `work/` contains multiple augmentation runs such as `cv_base2` or `cv_strong`, set `SUF=_base2` or `SUF=_strong` when running `analysis.py` and `figures.py`.)*
+   *(If `work/` contains multiple augmentation runs such as `cv_base2` or `cv_strong`, set `SUF=_base2` or `SUF=_strong` for `analysis.py`, `confidence_intervals.py`, `one_image_per_patient.py` and `figures.py`.)*
+
+   *`peak_sensitivity.py` and the `peak` part of `one_image_per_patient.py` read the saved peak positions in `results/skull_offset/`. To use a new run, copy the csv files of `work/lech/` there first.*
 
 ## Repository Structure
 
@@ -77,13 +79,13 @@ Run the scripts in order from the repository root:
 `results/` holds the numbers behind the manuscript, so the tables can be checked without training:
 
 - `paper_standard.json`: main model (Tables 2–4; column "Standard" of Table 5).
-- `paper_heavy_augmentation.json`, `paper_static_augmentation.json`: the other two columns of Table 5.
+- `paper_heavy_augmentation.json`, `paper_static_augmentation.json`: the other two columns of Table 5. The "Static" column comes from an early run in which every epoch repeated the same augmentation because of a data-loader error. The error is fixed in `src/hc_cv.py` (`AUG_VERSION = 2`), so the current code cannot train this variant again; only its results are given.
 - `confidence_intervals.json`: 95% confidence intervals for accuracy and coverage.
 - `one_image_hc18.json`, `one_image_local.json`, `one_image_curve.json`: calibration with one image per examination or patient (Sections 3.2 and 3.5).
 - `one_image_peak.json`: patient-level confidence intervals of Table 4 (the intervals in `paper_standard.json` resample images).
 - `skull_offset/`: skull-peak position per image, mean intensity profiles, and the sensitivity analysis of Section 3.4.
 
-Images and trained weights are not included. The images are on Zenodo (links above); the weights are reproduced by step 1.
+Images and trained weights are not included. The images are on Zenodo (links above); step 1 trains the networks again. GPU training is not fully deterministic, so a new run gives slightly different numbers.
 
 ## License
 

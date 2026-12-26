@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
 """
-Phân đoạn đầu thai nhi + đo chu vi, cross-validation 5 fold theo lần khám.
+Fetal head segmentation and circumference, 5-fold cross-validation grouped by examination.
 
-Mỗi fold: train U-Net (encoder ResNet34 ImageNet) trên 4 fold còn lại (10% số lần khám để chọn mô hình),
-rồi dự đoán fold bị giữ ra:
-  - ước lượng điểm: xác suất trung bình của ảnh gốc + ảnh lật ngang -> mặt nạ -> khớp elip -> chu vi (mm)
-  - mẫu bất định: 20 lần MC Dropout trên ảnh gốc + 20 lần trên ảnh lật -> 40 chu vi
-  - chỉ số chất lượng: độ lệch của đường viền so với elip khớp (fit_resid), phần elip nằm ngoài ảnh (edge_frac)
-Ghép 5 fold -> preds_cv.npz (mọi ảnh có dự đoán ngoài fold).
+Each fold: train a U-Net (ResNet34 encoder, ImageNet weights) on the other 4 folds (10% of the examinations select the model),
+then predict the held-out fold:
+  - point estimate: mean probability of the image and its horizontal flip -> mask -> fitted ellipse -> circumference (mm)
+  - uncertainty samples: 20 MC dropout passes on the image + 20 on its flip -> 40 circumferences
+  - quality measures: distance of the contour from the fitted ellipse (fit_resid), share of the ellipse outside the image (edge_frac)
+The 5 folds together give preds_cv.npz (an out-of-fold prediction for every image).
 
     python src/hc_cv.py --data work/data --work work/cv --weights ../weights
 """
@@ -31,7 +31,7 @@ from hc_data import IMG_H, IMG_W, ramanujan  # noqa: E402
 TV_URL = "https://download.pytorch.org/models/resnet34-b627a593.pth"
 
 
-# ----------------------------------------------------------------------------- mô hình
+# ----------------------------------------------------------------------------- model
 class Block(nn.Module):
     def __init__(self, cin, cout):
         super().__init__()
@@ -54,7 +54,7 @@ class UNet(nn.Module):
             self.enc = timm.create_model("resnet34", pretrained=pretrained, features_only=True,
                                          out_indices=(0, 1, 2, 3, 4), **kw)
         except Exception as e:
-            print(f"[cảnh báo] không nạp được trọng số ImageNet ({type(e).__name__}); train từ đầu")
+            print(f"[warning] ImageNet weights could not be loaded ({type(e).__name__}); training from scratch")
             self.enc = timm.create_model("resnet34", pretrained=False, features_only=True, out_indices=(0, 1, 2, 3, 4))
         c = self.enc.feature_info.channels()          # 64, 64, 128, 256, 512 (stride 2..32)
         self.u4 = Block(c[4] + c[3], 256)
@@ -81,7 +81,7 @@ class UNet(nn.Module):
 
 
 def ensure_weights(weights_dir):
-    """File trọng số ResNet34 của torchvision (lưu trong thư mục weights/)."""
+    """torchvision ResNet34 weights (stored in the weights/ folder)."""
     import timm
     weights_dir.mkdir(parents=True, exist_ok=True)
     local = weights_dir / Path(TV_URL).name
@@ -90,14 +90,14 @@ def ensure_weights(weights_dir):
             timm.create_model("resnet34", pretrained=True, features_only=True)
             return ""
         except Exception:
-            print(f"Tải trọng số từ {TV_URL} ...")
+            print(f"Downloading weights from {TV_URL} ...")
             torch.hub.download_url_to_file(TV_URL, str(local), progress=True)
     return str(local)
 
 
-# ----------------------------------------------------------------------------- đo chu vi từ mặt nạ
+# ----------------------------------------------------------------------------- circumference from a mask
 def measure(prob, rec, thr=0.5):
-    """prob (H,W) trên ảnh đã thu nhỏ -> (chu vi mm, fit_resid, edge_frac). nan nếu không khớp được."""
+    """prob (H,W) on the resized image -> (circumference in mm, fit_resid, edge_frac); nan if no ellipse can be fitted."""
     m = (prob > thr).astype(np.uint8)
     cnts, _ = cv2.findContours(m, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
     if not cnts:
@@ -106,7 +106,7 @@ def measure(prob, rec, thr=0.5):
     if len(c) < 20:
         return math.nan, math.nan, math.nan
     pts = c.reshape(-1, 2).astype(np.float64)
-    # đưa về toạ độ ảnh gốc
+    # back to the coordinates of the original image
     pts[:, 0] = (pts[:, 0] - rec["left"]) / rec["scale"]
     pts[:, 1] = (pts[:, 1] - rec["top"]) / rec["scale"]
     (cx, cy), (w, h), ang = cv2.fitEllipse(pts.astype(np.float32).reshape(-1, 1, 2))
@@ -126,7 +126,7 @@ def measure(prob, rec, thr=0.5):
     return float(hc), resid, float(out.mean())
 
 
-# ----------------------------------------------------------------------------- dữ liệu / augment
+# ----------------------------------------------------------------------------- data / augmentation
 def augment(img, mask, rng):
     h, w = img.shape
     if rng.random() < 0.5:
@@ -141,15 +141,15 @@ def augment(img, mask, rng):
     if rng.random() < 0.8:
         x = np.clip(x, 0, 1) ** rng.uniform(0.7, 1.4)
         x = (x - x.mean()) * rng.uniform(0.8, 1.2) + x.mean() + rng.uniform(-0.08, 0.08)
-    if rng.random() < 0.3:                      # nhiễu đốm kiểu siêu âm
+    if rng.random() < 0.3:                      # speckle noise
         x = x * rng.gamma(8.0, 1 / 8.0, x.shape)
     return np.clip(x, 0, 1).astype(np.float32), mask
 
 
 def augment_strong(img, mask, rng):
-    """Tăng cường mạnh, mô phỏng đổi máy / đổi bệnh viện:
-    cỡ đầu trên ảnh (cỡ điểm ảnh khác), độ tương phản/gamma rộng, mờ, giảm độ phân giải, nhiễu đốm mạnh,
-    độ sáng không đều theo chiều sâu, che bớt vùng quạt siêu âm."""
+    """Heavy augmentation that imitates another scanner or hospital:
+    apparent head size (pixel size), wider contrast and gamma range, blur, lower resolution, stronger speckle,
+    brightness that changes with depth, and a masked part of the sector."""
     h, w = img.shape
     if rng.random() < 0.5:
         img, mask = img[:, ::-1], mask[:, ::-1]
@@ -160,22 +160,22 @@ def augment_strong(img, mask, rng):
     img = cv2.warpAffine(np.ascontiguousarray(img), M, (w, h), flags=cv2.INTER_LINEAR, borderValue=0)
     mask = cv2.warpAffine(np.ascontiguousarray(mask), M, (w, h), flags=cv2.INTER_NEAREST, borderValue=0)
     x = img.astype(np.float32) / 255.0
-    if rng.random() < 0.4:                      # giảm độ phân giải rồi phóng lại
+    if rng.random() < 0.4:                      # lower the resolution, then scale back
         f = rng.uniform(0.35, 0.8)
         x = cv2.resize(cv2.resize(x, (max(8, int(w * f)), max(8, int(h * f))), interpolation=cv2.INTER_AREA),
                        (w, h), interpolation=cv2.INTER_LINEAR)
-    if rng.random() < 0.4:                      # mờ
+    if rng.random() < 0.4:                      # blur
         x = cv2.GaussianBlur(x, (0, 0), rng.uniform(0.5, 2.0))
     if rng.random() < 0.9:
         x = np.clip(x, 0, 1) ** rng.uniform(0.5, 2.0)
         x = (x - x.mean()) * rng.uniform(0.6, 1.5) + x.mean() + rng.uniform(-0.12, 0.12)
-    if rng.random() < 0.4:                      # sáng/tối dần theo chiều sâu (bù TGC khác máy)
+    if rng.random() < 0.4:                      # brightness changes with depth (different TGC)
         ramp = np.linspace(rng.uniform(0.6, 1.2), rng.uniform(0.6, 1.2), h, dtype=np.float32)[:, None]
         x = x * ramp
-    if rng.random() < 0.5:                      # nhiễu đốm
+    if rng.random() < 0.5:                      # speckle noise
         kk = rng.uniform(3.0, 10.0)
         x = x * rng.gamma(kk, 1.0 / kk, x.shape).astype(np.float32)
-    if rng.random() < 0.2:                      # che bớt một mép ảnh (khung quạt khác nhau)
+    if rng.random() < 0.2:                      # mask one image border (different sector shape)
         side, cut = rng.integers(4), int(rng.uniform(0.03, 0.12) * min(h, w))
         if side == 0:
             x[:cut] = 0
@@ -189,7 +189,7 @@ def augment_strong(img, mask, rng):
 
 
 AUG = {"base": augment, "strong": augment_strong}
-AUG_VERSION = 2     # 2: tăng cường khác nhau ở mỗi epoch (bản 1 lặp lại y hệt vì worker giữ epoch cũ)
+AUG_VERSION = 2     # 2: new augmentation in every epoch (version 1 repeated the same one, because workers kept the old epoch)
 
 
 class DS(torch.utils.data.Dataset):
@@ -198,7 +198,7 @@ class DS(torch.utils.data.Dataset):
         self.epoch = 0
         self._n = 0
 
-    # Windows mở worker bằng cách gửi (pickle) cả dataset sang tiến trình mới: gửi đường dẫn file thay vì 400 MB ảnh
+    # Windows starts a worker by pickling the whole dataset: send the file path instead of 400 MB of images
     def __getstate__(self):
         st = self.__dict__.copy()
         for k in ("img", "mask"):
@@ -218,7 +218,7 @@ class DS(torch.utils.data.Dataset):
     def __getitem__(self, k):
         i = self.idx[k]
         if self.train:
-            self._n += 1        # đếm riêng trong từng worker -> mỗi epoch một phép biến đổi khác
+            self._n += 1        # counted in each worker -> a new transformation in every epoch
             rng = np.random.default_rng((self.seed, int(torch.utils.data.get_worker_info().id
                                                         if torch.utils.data.get_worker_info() else 0),
                                          self._n, int(i)))
@@ -239,7 +239,7 @@ def loss_fn(logit, m):
 
 @torch.no_grad()
 def predict(model, img, idx, recs, dev, mc=20, batch=4):
-    """Trả về: point_hc, mc_hc (N, 2*mc), fit_resid, edge_frac, dice (so với mặt nạ nhãn nếu có)."""
+    """Returns point, mc (N, 2*mc), resid, edge, prob_flip_dice (Dice between the image and its flip)."""
     model.eval()
     out = {"point": [], "mc": [], "resid": [], "edge": [], "prob_flip_dice": []}
     for s in range(0, len(idx), batch):
@@ -278,8 +278,8 @@ def train_fold(img, mask, recs, tr, va, cfg, dev, ckpt, pretrained_file, log):
     if cfg["workers"] > 0:
         try:
             next(iter(dl))
-        except Exception as e:            # Windows thiếu bộ nhớ khi mở worker -> chạy không có worker
-            log(f"  (không mở được {cfg['workers']} worker: {type(e).__name__} — chuyển sang workers=0, chậm hơn)")
+        except Exception as e:            # not enough memory for workers on Windows -> run without workers
+            log(f"  ({cfg['workers']} workers could not be started: {type(e).__name__}; using workers=0, slower)")
             dl = make_dl(0)
     total = cfg["epochs"] * len(dl)
     sched = torch.optim.lr_scheduler.LambdaLR(opt, lambda it: min(1, (it + 1) / len(dl)) * 0.5 *
@@ -289,12 +289,12 @@ def train_fold(img, mask, recs, tr, va, cfg, dev, ckpt, pretrained_file, log):
     last = ckpt.with_name(ckpt.stem + "_last.pt")
     st = torch.load(last, map_location=dev, weights_only=False) if last.exists() else None
     if st is not None and (st.get("aug_version") != AUG_VERSION or st.get("aug") != cfg.get("aug", "base")):
-        log("  bỏ checkpoint dở dang của phiên bản cũ, train lại fold này từ đầu")
+        log("  unfinished checkpoint of another version ignored, this fold is trained from the start")
         st = None
     if st is not None:
         model.load_state_dict(st["model"]); opt.load_state_dict(st["opt"]); sched.load_state_dict(st["sched"])
         best, start = st["best"], st["epoch"] + 1
-        log(f"  chạy tiếp từ epoch {start}")
+        log(f"  resuming from epoch {start}")
     t0 = time.time()
     for ep in range(start, cfg["epochs"] + 1):
         model.train()
@@ -314,13 +314,13 @@ def train_fold(img, mask, recs, tr, va, cfg, dev, ckpt, pretrained_file, log):
                     tot += lo.item()
                     nb += 1
                 break
-            except RuntimeError as e:          # Windows hết bộ nhớ ảo (lỗi 1455) trong worker -> chạy tiếp không worker
+            except RuntimeError as e:          # out of virtual memory in a worker (Windows error 1455) -> go on without workers
                 if dl.num_workers == 0:
                     raise
-                log(f"  (worker lỗi ở epoch {ep}: {str(e).splitlines()[0][:90]} — chuyển sang workers=0 và chạy tiếp)")
+                log(f"  (worker error in epoch {ep}: {str(e).splitlines()[0][:90]}; going on with workers=0)")
                 del dl
                 dl = make_dl(0)
-                if nb >= len(dl) // 2:          # đã chạy quá nửa epoch -> coi như xong epoch này
+                if nb >= len(dl) // 2:          # more than half of the epoch done -> count it as finished
                     break
         if ep % cfg["eval_every"] == 0 or ep == cfg["epochs"]:
             pr = predict(model, img, va, recs, dev, mc=0)
@@ -334,8 +334,8 @@ def train_fold(img, mask, recs, tr, va, cfg, dev, ckpt, pretrained_file, log):
                 best = score
                 torch.save(model.state_dict(), ckpt)
                 flag = " *"
-            log(f"  ep {ep:3d} | loss {tot / max(nb, 1):.3f} | val MAE {mae:.2f} mm | không khớp {nfail} | "
-                f"{(time.time() - t0) / 60:.1f} phút{flag}")
+            log(f"  ep {ep:3d} | loss {tot / max(nb, 1):.3f} | val MAE {mae:.2f} mm | no ellipse {nfail} | "
+                f"{(time.time() - t0) / 60:.1f} min{flag}")
             torch.save({"model": model.state_dict(), "opt": opt.state_dict(), "sched": sched.state_dict(),
                         "best": best, "epoch": ep, "aug_version": AUG_VERSION, "aug": cfg.get("aug", "base")}, last)
     model.load_state_dict(torch.load(ckpt, map_location=dev))
@@ -344,7 +344,7 @@ def train_fold(img, mask, recs, tr, va, cfg, dev, ckpt, pretrained_file, log):
 
 def main(argv=None):
     ap = argparse.ArgumentParser()
-    ap.add_argument("--data", type=Path, required=True, help="thư mục có hc18_meta.csv, hc18_cache.npz")
+    ap.add_argument("--data", type=Path, required=True, help="folder with hc18_meta.csv and hc18_cache.npz")
     ap.add_argument("--work", type=Path, required=True)
     ap.add_argument("--weights", type=Path, default=Path("weights"))
     ap.add_argument("--folds", type=int, nargs="+", default=[0, 1, 2, 3, 4])
@@ -352,8 +352,8 @@ def main(argv=None):
     ap.add_argument("--batch", type=int, default=8)
     ap.add_argument("--workers", type=int, default=2)
     ap.add_argument("--mc", type=int, default=20)
-    ap.add_argument("--smoke", action="store_true", help="chạy thử nhanh trên CPU")
-    ap.add_argument("--aug", choices=["base", "strong"], default="base", help="mức tăng cường ảnh khi train")
+    ap.add_argument("--smoke", action="store_true", help="quick test on the CPU")
+    ap.add_argument("--aug", choices=["base", "strong"], default="base", help="augmentation used for training")
     a = ap.parse_args(argv)
     a.work.mkdir(parents=True, exist_ok=True)
     logf = open(a.work / "train_log.txt", "a", encoding="utf-8")
@@ -376,7 +376,7 @@ def main(argv=None):
         np.save(a.data / "img.npy", C["img"])
         np.save(a.data / "mask.npy", C["mask"])
         del C
-    img = np.load(a.data / "img.npy", mmap_mode="r")       # đọc từ đĩa khi cần, không giữ cả khối trong RAM
+    img = np.load(a.data / "img.npy", mmap_mode="r")       # read from disk when needed, not kept in memory
     mask = np.load(a.data / "mask.npy", mmap_mode="r")
     cfg = {"epochs": a.epochs, "batch": a.batch, "workers": a.workers, "lr": 3e-4, "seed": 0, "eval_every": 2,
            "pretrained": True, "aug": a.aug}
@@ -384,13 +384,13 @@ def main(argv=None):
         cfg.update(epochs=1, batch=2, workers=0, eval_every=1, pretrained=False)
         a.mc = 2
     pretrained_file = "" if a.smoke else ensure_weights(a.weights)
-    log(f"\n===== {time.strftime('%Y-%m-%d %H:%M:%S')} | thiết bị {dev} | {json.dumps(cfg)}")
+    log(f"\n===== {time.strftime('%Y-%m-%d %H:%M:%S')} | device {dev} | {json.dumps(cfg)}")
     fold = np.array([r["fold"] for r in recs])
     groups = np.array([r["group"] for r in recs])
     for k in a.folds:
         out = a.work / f"preds_fold{k}.npz"
         if out.exists():
-            log(f"fold {k}: đã có, bỏ qua")
+            log(f"fold {k}: done before, skipped")
             continue
         test = np.where(fold == k)[0]
         rest = np.where(fold != k)[0]
@@ -401,14 +401,14 @@ def main(argv=None):
         tr = np.array([i for i in rest if groups[i] not in vg])
         if a.smoke:
             tr, va, test = tr[:8], va[:4], test[:6]
-        log(f"--- fold {k}: train {len(tr)} | chọn mô hình {len(va)} | dự đoán ngoài fold {len(test)}")
+        log(f"--- fold {k}: train {len(tr)} | model selection {len(va)} | held-out {len(test)}")
         cfg["seed"] = k
         model = train_fold(img, mask, recs, tr, va, cfg, dev, a.work / f"model_fold{k}.pt", pretrained_file, log)
         pr = predict(model, img, test, recs, dev, mc=a.mc)
         gt = np.array([recs[i]["hc_mm"] for i in test])
         np.savez_compressed(out, idx=test, files=np.array([recs[i]["file"] for i in test]), gt=gt, **pr)
         err = np.abs(pr["point"] - gt)
-        log(f"fold {k}: MAE {np.nanmean(err):.2f} mm | không khớp elip {int(np.isnan(err).sum())} ảnh")
+        log(f"fold {k}: MAE {np.nanmean(err):.2f} mm | no ellipse {int(np.isnan(err).sum())} images")
     parts = [a.work / f"preds_fold{k}.npz" for k in range(5)]
     if all(p.exists() for p in parts):
         P = [np.load(p) for p in parts]
@@ -418,8 +418,8 @@ def main(argv=None):
         summ = {"n": int(len(err)), "mae_mm": float(np.nanmean(err)), "n_fail": int(np.isnan(err).sum()),
                 "within_3mm": float(np.nanmean(err <= 3))}
         (a.work / "summary_cv.json").write_text(json.dumps(summ, indent=1), encoding="utf-8")
-        log(f"Ngoài fold {summ['n']} ảnh: MAE {summ['mae_mm']:.2f} mm | ≤ 3 mm {summ['within_3mm']:.0%} | "
-            f"không khớp {summ['n_fail']}")
+        log(f"Out of fold, {summ['n']} images: MAE {summ['mae_mm']:.2f} mm | ≤ 3 mm {summ['within_3mm']:.0%} | "
+            f"no ellipse {summ['n_fail']}")
 
 
 if __name__ == "__main__":

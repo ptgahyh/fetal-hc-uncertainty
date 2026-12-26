@@ -1,8 +1,8 @@
 """
-Kiểm tra ngoài trên ảnh 2 bệnh viện Barcelona — mở trong VS Code và bấm ▶.
-Cần: đã chạy xong run_hc18.py (có work/cv/model_fold0..4.pt) và có Trans-thalamic.zip, Trans-ventricular.zip
-ở thư mục cha của hc18 (hoặc hc18, hc18\\data). KHÔNG cần giải nén. Chạy khoảng 20–30 phút (GPU).
-Kết quả: work/ext/ext_report.txt.
+External test on the images of two hospitals in Barcelona.
+Needed: a finished run_hc18.py (work/cv/model_fold0..4.pt), and Trans-thalamic.zip and Trans-ventricular.zip
+in the parent folder, in this folder or in data/ (not extracted). About 20 to 30 minutes on a GPU.
+Result: work/ext/ext_report.txt.
 """
 import os
 import subprocess
@@ -22,7 +22,7 @@ if __name__ == "__main__":
     for name in ("Trans-thalamic.zip", "Trans-ventricular.zip"):
         z = next((d / name for d in (ROOT.parent, ROOT, ROOT / "data") if (d / name).exists()), None)
         if z is None:
-            print(f"Không thấy {name} (tìm ở {ROOT.parent}, {ROOT}, {ROOT / 'data'})")
+            print(f"{name} not found (looked in {ROOT.parent}, {ROOT}, {ROOT / 'data'})")
         else:
             zips.append(z)
     if not zips:
@@ -30,7 +30,7 @@ if __name__ == "__main__":
     models = ROOT / "work" / "cv"
     miss = [k for k in range(5) if not (models / f"model_fold{k}.pt").exists()]
     if miss or not (models / "preds_cv.npz").exists():
-        print(f"Chưa đủ mô hình HC18 (thiếu fold {miss}) — chạy run_hc18.py trước.")
+        print(f"HC18 models incomplete (missing folds {miss}); run run_hc18.py first.")
         sys.exit(1)
     log = ROOT / "logs" / "ext.log"
     log.parent.mkdir(exist_ok=True)
@@ -46,6 +46,6 @@ if __name__ == "__main__":
             lf.write(line)
         code = p.wait()
     if code != 0:
-        print(f"\nCÓ LỖI (mã {code}) — xem log ở {log}")
+        print(f"\nERROR (code {code}), see the log {log}")
         sys.exit(code)
-    print("\nXONG.")
+    print("\nDone.")

@@ -1,16 +1,16 @@
 """
-Đề tài 4 — Đo chu vi vòng đầu thai nhi kèm khoảng tin cậy 90% (HC18).
-Mở file này trong VS Code và bấm ▶. Chạy lại bao nhiêu lần cũng được: bước nào xong rồi sẽ được bỏ qua.
+Fetal head circumference with 90% prediction intervals (HC18): data, training and first interval analysis.
+Can be run again at any time: finished steps are skipped.
 
-Cần trước: tải HC18 từ https://zenodo.org/records/1327317 và bỏ 2 file vào thư mục hc18/data/
-  - training_set.zip (133 MB)              -> KHÔNG cần giải nén, file này tự giải nén
+Needed: two files from https://zenodo.org/records/1327317 in data/ (or in the parent folder)
+  - training_set.zip (133 MB), extracted by this script
   - training_set_pixel_size_and_HC.csv
-  (test_set.zip không cần: ảnh test không có nhãn)
+  (test_set.zip is not needed: the test images have no labels)
 
-Ba bước:
-  1. Chuẩn bị dữ liệu (vài phút)           -> work/data/
-  2. Train 5 fold + dự đoán ngoài fold     -> work/cv/  (GPU, khoảng 1 giờ)
-  3. Phân tích khoảng tin cậy               -> work/uq/hc_uq.txt
+Three steps:
+  1. Prepare the data (a few minutes)       -> work/data/
+  2. Train 5 folds, out-of-fold predictions -> work/cv/  (GPU, 1.5 to 2 hours)
+  3. Interval analysis                      -> work/uq/hc_uq.txt
 Log: logs/hc18.log.
 """
 import os
@@ -18,9 +18,9 @@ import subprocess
 import sys
 from pathlib import Path
 
-# ============================== CẤU HÌNH ==============================
+# ============================== SETTINGS ==============================
 EPOCHS = 60
-BATCH_SIZE = 8      # giảm xuống 4 nếu báo "CUDA out of memory"
+BATCH_SIZE = 8      # use 4 if CUDA runs out of memory
 WORKERS = 2
 # ======================================================================
 
@@ -52,41 +52,41 @@ if __name__ == "__main__":
     data.mkdir(exist_ok=True)
     import shutil
     CSV = "training_set_pixel_size_and_HC.csv"
-    # tìm file ở hc18/data, ở thư mục cha của hc18 hoặc trong Downloads
+    # look for the files in data/, in the parent folder and in Downloads
     places = [data, ROOT.parent, Path.home() / "Downloads"]
     if not (data / CSV).exists():
         for d in places[1:]:
             if (d / CSV).exists():
                 shutil.copy2(d / CSV, data / CSV)
-                print(f"Đã lấy {d / CSV}")
+                print(f"Copied {d / CSV}")
                 break
     zp = next((d / "training_set.zip" for d in places if (d / "training_set.zip").exists()), data / "training_set.zip")
     if not (data / "training_set").exists() and zp.exists():
         import zipfile
-        print(f"Giải nén {zp} ...")
+        print(f"Extracting {zp} ...")
         try:
             with zipfile.ZipFile(zp) as z:
                 names = z.namelist()
                 z.extractall(data if any(n.startswith("training_set/") for n in names) else data / "training_set")
         except zipfile.BadZipFile:
-            print("File zip bị hỏng hoặc tải chưa xong (đúng phải nặng khoảng 133 MB). Tải lại rồi bấm ▶.")
+            print("The zip file is damaged or incomplete (it should be about 133 MB). Download it again.")
             sys.exit(1)
         inner = data / "training_set" / "training_set"
-        if inner.exists():                      # zip lồng thêm một tầng thư mục
+        if inner.exists():                      # one more folder level inside the zip
             for f in inner.iterdir():
                 f.replace(data / "training_set" / f.name)
             inner.rmdir()
     if not (data / "training_set").exists() or not (data / "training_set_pixel_size_and_HC.csv").exists():
-        print(f"Chưa thấy dữ liệu trong {data}.\nTải từ https://zenodo.org/records/1327317 (training_set.zip và "
-              f"training_set_pixel_size_and_HC.csv), bỏ vào {ROOT.parent} hoặc {data} rồi bấm ▶ lại.\n"
-              f"  có training_set: {(data / 'training_set').exists()} | có file csv: {(data / CSV).exists()}")
+        print(f"No data in {data}.\nDownload training_set.zip and training_set_pixel_size_and_HC.csv from "
+              f"https://zenodo.org/records/1327317, put them in {ROOT.parent} or {data} and run this script again.\n"
+              f"  training_set: {(data / 'training_set').exists()} | csv file: {(data / CSV).exists()}")
         sys.exit(1)
     try:
         import cv2, timm, torch  # noqa: F401,E401
         print(f"Python {sys.version.split()[0]} | torch {torch.__version__} | GPU: "
-              f"{torch.cuda.get_device_name(0) if torch.cuda.is_available() else 'KHÔNG CÓ (sẽ rất chậm)'}")
+              f"{torch.cuda.get_device_name(0) if torch.cuda.is_available() else 'NONE (very slow)'}")
     except ImportError as e:
-        print(f"Thiếu thư viện: {e}. Chọn đúng Python 3.11 (có torch, timm) ở góc dưới phải VS Code.")
+        print(f"Missing package: {e}. Install the packages in requirements.txt.")
         sys.exit(1)
     steps = [
         [ROOT / "src" / "hc_data.py", "--data", data, "--out", ROOT / "work" / "data"],
@@ -98,6 +98,6 @@ if __name__ == "__main__":
     for st in steps:
         code = run(st, log)
         if code != 0:
-            print(f"\nCÓ LỖI (mã {code}) — xem log ở {log}.")
+            print(f"\nERROR (code {code}), see the log {log}.")
             sys.exit(code)
-    print("\nXONG — kết quả ở work/uq/hc_uq.txt.")
+    print("\nDone. Results: work/uq/hc_uq.txt.")

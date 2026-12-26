@@ -1,16 +1,16 @@
 #!/usr/bin/env python3
 """
-Chuẩn bị dữ liệu HC18 (chu vi vòng đầu thai nhi trên ảnh siêu âm).
+Prepares the HC18 data (fetal head circumference in ultrasound images).
 
-Đầu vào (giải nén từ Zenodo 10.5281/zenodo.1327317):
-    data/training_set/NNN_HC.png, NNN_HC_Annotation.png  (999 cặp; NNN_2HC.png = ảnh thứ 2 của cùng lần khám)
+Input (unzipped from Zenodo 10.5281/zenodo.1327317):
+    data/training_set/NNN_HC.png, NNN_HC_Annotation.png  (999 pairs; NNN_2HC.png = second image of the same examination)
     data/training_set_pixel_size_and_HC.csv              (filename, pixel size(mm), head circumference (mm))
 
-Làm:
-  1. Biến đường viền elip trong ảnh nhãn thành mặt nạ đặc (khớp elip lên các điểm viền).
-  2. Kiểm tra nhãn: chu vi tính từ elip khớp được so với cột HC trong csv.
-  3. Gom ảnh theo lần khám (số đầu tên file) và chia 5 fold theo nhóm, phân tầng theo cỡ đầu.
-  4. Thu nhỏ ảnh + mặt nạ (giữ tỉ lệ, đệm viền) và lưu cache .npz để train nhanh.
+Steps:
+  1. Turn the ellipse outline of the annotation into a filled mask (ellipse fitted to the outline pixels).
+  2. Check the labels: circumference of the fitted ellipse against the HC column of the csv.
+  3. Group images by examination (number at the start of the file name) and make 5 grouped folds, stratified by head size.
+  4. Resize images and masks (aspect ratio kept, padded) and save them as .npz for fast training.
 
     python src/hc_data.py --data data --out work/data
 """
@@ -24,17 +24,17 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-IMG_H, IMG_W = 384, 576          # chia hết cho 32; ảnh gốc 540 x 800
-EDGES_MM = (150.0, 250.0)        # nhóm cỡ đầu (~ <18 tuần, 18–27 tuần, ≥ 27 tuần)
+IMG_H, IMG_W = 384, 576          # divisible by 32; original images are 540 x 800
+EDGES_MM = (150.0, 250.0)        # head-size bins (about <18, 18-27 and >=27 weeks)
 
 
 def ramanujan(a, b):
-    """Chu vi elip với bán trục a, b."""
+    """Circumference of an ellipse with semi-axes a, b."""
     return math.pi * (3 * (a + b) - math.sqrt((3 * a + b) * (a + 3 * b)))
 
 
 def ellipse_from_points(pts):
-    """pts (N,2) x,y -> ((cx,cy),(w,h),angle) của cv2 (w,h = trục đầy đủ)."""
+    """pts (N,2) x,y -> ((cx,cy),(w,h),angle) of cv2 (w,h = full axes)."""
     return cv2.fitEllipse(pts.astype(np.float32).reshape(-1, 1, 2))
 
 
@@ -44,10 +44,10 @@ def ellipse_hc_px(el):
 
 
 def annotation_to_mask(ann):
-    """Ảnh nhãn (đường viền trắng) -> (mặt nạ đặc uint8, elip)."""
+    """Annotation image (white outline) -> (filled uint8 mask, ellipse)."""
     ys, xs = np.nonzero(ann > 127)
     if len(xs) < 5:
-        raise ValueError("nhãn rỗng")
+        raise ValueError("empty annotation")
     el = ellipse_from_points(np.stack([xs, ys], 1))
     mask = np.zeros(ann.shape, np.uint8)
     cv2.ellipse(mask, el, 1, -1)
@@ -80,14 +80,14 @@ def main(argv=None):
     a.out.mkdir(parents=True, exist_ok=True)
     meta_path, cache_path = a.out / "hc18_meta.csv", a.out / "hc18_cache.npz"
     if meta_path.exists() and cache_path.exists():
-        print(f"Đã có {meta_path} và {cache_path}, bỏ qua bước chuẩn bị.")
+        print(f"{meta_path} and {cache_path} exist, preparation skipped.")
         return meta_path, cache_path
 
     csv_path = a.data / "training_set_pixel_size_and_HC.csv"
     img_dir = a.data / "training_set"
     if not csv_path.exists() or not img_dir.exists():
-        raise SystemExit(f"Không thấy {csv_path} hoặc {img_dir}. Tải HC18 từ https://zenodo.org/records/1327317 "
-                         f"và giải nén vào {a.data}.")
+        raise SystemExit(f"{csv_path} or {img_dir} not found. Download HC18 from https://zenodo.org/records/1327317 "
+                         f"and unzip it into {a.data}.")
     rows = list(csv.DictReader(open(csv_path, encoding="utf-8-sig")))
     key = {k.strip().lower(): k for k in rows[0]}
     f_col = key["filename"]
@@ -101,7 +101,7 @@ def main(argv=None):
         img = cv2.imread(str(img_dir / name), cv2.IMREAD_GRAYSCALE)
         ann = cv2.imread(str(img_dir / name.replace(".png", "_Annotation.png")), cv2.IMREAD_GRAYSCALE)
         if img is None or ann is None:
-            problems.append({"file": name, "issue": "thiếu ảnh hoặc nhãn"})
+            problems.append({"file": name, "issue": "image or annotation missing"})
             continue
         try:
             mask, el = annotation_to_mask(ann)
@@ -117,7 +117,7 @@ def main(argv=None):
         recs.append({"file": name, "group": group_of(name), "pixel_mm": px, "hc_mm": hc, "hc_fit_mm": hc_fit,
                      "H": H, "W": W, "scale": s, "top": top, "left": left})
 
-    # nhóm theo lần khám, chia 5 fold phân tầng theo cỡ đầu (trung bình nhóm)
+    # group by examination; 5 folds stratified by head size (group mean)
     rng = np.random.default_rng(a.seed)
     groups = {}
     for r in recs:
@@ -133,7 +133,7 @@ def main(argv=None):
         r["fold"] = fold_of[r["group"]]
         r["size_bin"] = int(np.digitize(r["hc_mm"], EDGES_MM))
 
-    from hc_cv import measure       # sai số tối thiểu do thu nhỏ ảnh: đo lại trên mặt nạ nhãn đã thu nhỏ
+    from hc_cv import measure       # smallest possible error after resizing: measured on the resized reference masks
     floor = np.array([measure(m.astype(np.float32), r)[0] - r["hc_mm"] for m, r in zip(masks, recs)])
     diff = np.array([r["hc_fit_mm"] - r["hc_mm"] for r in recs])
     rel = np.abs(diff) / np.array([r["hc_mm"] for r in recs])
@@ -155,12 +155,12 @@ def main(argv=None):
         w.writerows(recs)
     np.savez_compressed(cache_path, img=np.stack(imgs), mask=np.stack(masks), files=np.array([r["file"] for r in recs]))
     (a.out / "data_report.json").write_text(json.dumps(report, indent=1, ensure_ascii=False), encoding="utf-8")
-    print(f"{len(recs)} ảnh, {len(groups)} lần khám; ảnh lỗi: {len(problems)}")
-    print(f"Kiểm tra nhãn: chu vi từ elip khớp lại so với csv lệch trung bình {np.abs(diff).mean():.2f} mm, "
-          f"lớn nhất {np.abs(diff).max():.2f} mm; {report['label_check_fit_vs_csv_mm']['n_rel_gt_1pct']} ảnh lệch > 1%")
-    print(f"Đo lại trên mặt nạ nhãn sau khi thu nhỏ (sai số sàn): lệch {np.nanmean(floor):+.2f} mm, "
+    print(f"{len(recs)} images, {len(groups)} examinations; problems: {len(problems)}")
+    print(f"Label check: fitted ellipse vs csv, mean difference {np.abs(diff).mean():.2f} mm, "
+          f"largest {np.abs(diff).max():.2f} mm; {report['label_check_fit_vs_csv_mm']['n_rel_gt_1pct']} images differ by > 1%")
+    print(f"Resized reference masks (error floor): bias {np.nanmean(floor):+.2f} mm, "
           f"MAE {np.nanmean(np.abs(floor)):.2f} mm")
-    print("Ảnh mỗi fold:", report["images_per_fold"], "| mỗi nhóm cỡ đầu:", report["images_per_size_bin"])
+    print("Images per fold:", report["images_per_fold"], "| per head-size bin:", report["images_per_size_bin"])
     return meta_path, cache_path
 
 
